@@ -5,7 +5,9 @@ Aplicativo web personalizado para acompanhamento financeiro do casal e da famíl
 ## O que está incluído
 - **Entradas e Saídas:** cadastro rápido com busca, filtros por pessoa, tipo, categoria e forma de pagamento, e navegação mês a mês.
 - **Contas Fixas vs. Variáveis:** controle de pago/pendente e botão para copiar as contas fixas do mês anterior com 1 clique.
-- **Cartões de Crédito e Parcelas:** cadastro de cartões, cálculo de fatura e limite comprometido, e geração automática das parcelas (`1/6 ... 6/6`) nos meses futuros.
+- **Cartões de Crédito e Parcelas:** cadastro de cartões (incluindo atalho para **Itaú** e **Bradesco**), cálculo de fatura e limite comprometido, e geração automática das parcelas (`1/6 ... 6/6`) nos meses futuros.
+- **Importar Fatura / Extrato (`.csv` e `.ofx`):** compatível com **Itaú**, **Bradesco** e **Mercado Pago (Pix / Conta)**, com detecção de parcelas, sugestão automática de categoria e aviso de duplicados.
+- **Captura Automática no Android (MacroDroid + Supabase grátis):** lê notificações do Itaú, Bradesco e Mercado Pago e envia para uma caixa de entrada no app (revisar e importar com 1 toque).
 - **Reserva de Emergência e Metas:** cálculo automático da reserva recomendada (`N × contas fixas`), metas com prazo, aportes/resgates com registro de quem contribuiu e previsão em meses.
 - **Contribuição do Casal:** modo **Proporcional à renda**, **50% / 50%**, **Personalizado** ou **Caixa Único**, com cálculo do acerto justo do mês.
 - **Privacidade e Backup:** botão de ocultar valores, tema claro/escuro, exportação para **CSV (Excel)** e backup/restauração em **JSON**.

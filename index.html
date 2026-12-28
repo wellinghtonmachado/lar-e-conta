@@ -113,6 +113,15 @@
           </div>
         </div>
 
+        <div class="inbox-banner hidden" id="notifBanner">
+          <div>
+            <strong id="notifBannerText">Novas compras capturadas do celular</strong> aguardando confirmação.
+          </div>
+          <div class="row-wrap">
+            <button type="button" class="btn btn-primary btn-sm" id="btnOpenNotifInbox">Revisar e importar</button>
+          </div>
+        </div>
+
         <div id="viewContainer"></div>
       </main>
     </div>
@@ -446,6 +455,18 @@
         </div>
 
         <div style="border-top:1px solid var(--border);padding-top:14px;">
+          <div class="font-bold" style="margin-bottom:6px;">Cartões e Pix Automáticos (Itaú, Bradesco, Mercado Pago)</div>
+          <p class="text-sm text-muted" style="margin:0 0 10px;">
+            Importe faturas/extratos (<code>.csv</code> ou <code>.ofx</code>) direto do app do banco ou configure o <strong>MacroDroid</strong> gratuito no Android para enviar compras automaticamente via notificação.
+          </p>
+          <div class="row-wrap">
+            <button type="button" class="btn btn-primary btn-sm" id="btnOpenImportFromSettings">Importar fatura (.csv / .ofx)</button>
+            <button type="button" class="btn btn-sm" id="btnOpenMacroGuide">Configurar MacroDroid (Android)</button>
+            <button type="button" class="btn btn-sm" id="btnOpenNotifFromSettings">Caixa de notificações</button>
+          </div>
+        </div>
+
+        <div style="border-top:1px solid var(--border);padding-top:14px;">
           <div class="font-bold" style="margin-bottom:6px;">Gerenciar Dados</div>
           <div class="row-wrap">
             <button type="button" class="btn btn-sm" id="btnLoadDemo">Carregar dados de exemplo</button>
@@ -453,6 +474,197 @@
           </div>
         </div>
       </form>
+    </div>
+  </div>
+
+  <!-- Modal: Import CSV / OFX (Itaú, Bradesco, Mercado Pago/Pix) -->
+  <div class="modal-backdrop hidden" id="importModal" role="dialog" aria-modal="true" aria-labelledby="importModalTitle">
+    <div class="modal modal-lg">
+      <div class="modal-header">
+        <div>
+          <h2 class="modal-title" id="importModalTitle">Importar fatura ou extrato</h2>
+          <p class="card-sub">Compatível com Itaú, Bradesco e Mercado Pago (Pix/Conta) em <code>.csv</code> ou <code>.ofx</code></p>
+        </div>
+        <button type="button" class="btn btn-ghost btn-icon" data-close="importModal" aria-label="Fechar">✕</button>
+      </div>
+
+      <label class="dropzone" id="importDropzone" for="importFileInput">
+        <div class="dropzone-title">Toque para escolher o arquivo (.csv ou .ofx)</div>
+        <div class="dropzone-sub">Processado 100% no seu celular/navegador — seus arquivos não saem do aparelho.</div>
+        <input type="file" id="importFileInput" accept=".csv,.ofx,.txt,text/csv,text/plain,application/x-ofx" hidden />
+      </label>
+
+      <div id="importConfigSection" class="hidden" style="margin-top:14px;">
+        <div class="form-grid" style="grid-template-columns: repeat(auto-fit, minmax(160px, 1fr));">
+          <div class="field">
+            <label for="importBankHint">Banco / Origem</label>
+            <select class="select" id="importBankHint">
+              <option value="auto">Detectar automaticamente</option>
+              <option value="itau">Itaú (Cartão de Crédito)</option>
+              <option value="bradesco">Bradesco (Cartão de Crédito)</option>
+              <option value="mercadopago">Mercado Pago (Pix / Conta)</option>
+            </select>
+          </div>
+          <div class="field">
+            <label for="importMethod">Destino / Forma</label>
+            <select class="select" id="importMethod">
+              <option value="cartao">Cartão de Crédito</option>
+              <option value="pix">PIX (Mercado Pago / Conta)</option>
+              <option value="debito">Débito / Conta</option>
+            </select>
+          </div>
+          <div class="field" id="importCardWrap">
+            <label for="importCardId">Qual cartão</label>
+            <select class="select" id="importCardId"></select>
+          </div>
+          <div class="field">
+            <label for="importMember">Responsável</label>
+            <select class="select" id="importMember"></select>
+          </div>
+        </div>
+
+        <div class="row-between mt-2 text-sm" style="flex-wrap:wrap;gap:8px;">
+          <div class="row-wrap">
+            <button type="button" class="btn btn-sm" id="btnImportSelectAll">Marcar todos</button>
+            <button type="button" class="btn btn-sm" id="btnImportSelectNone">Desmarcar todos</button>
+            <label style="display:flex;align-items:center;gap:6px;cursor:pointer;">
+              <input type="checkbox" id="importOnlyExpenses" />
+              Só despesas
+            </label>
+          </div>
+          <div id="importSummary" class="font-semibold"></div>
+        </div>
+
+        <div class="import-preview-wrap">
+          <table>
+            <thead>
+              <tr>
+                <th style="width:36px;"></th>
+                <th>Data</th>
+                <th>Descrição</th>
+                <th>Categoria</th>
+                <th style="text-align:right;">Valor</th>
+              </tr>
+            </thead>
+            <tbody id="importPreviewBody"></tbody>
+          </table>
+        </div>
+      </div>
+
+      <div class="modal-footer">
+        <button type="button" class="btn" data-close="importModal">Cancelar</button>
+        <button type="button" class="btn btn-primary" id="btnConfirmImport" disabled>Importar selecionados</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Modal: Incoming Android Notifications Inbox -->
+  <div class="modal-backdrop hidden" id="notifModal" role="dialog" aria-modal="true" aria-labelledby="notifModalTitle">
+    <div class="modal modal-lg">
+      <div class="modal-header">
+        <div>
+          <h2 class="modal-title" id="notifModalTitle">Caixa de notificações (Android)</h2>
+          <p class="card-sub">Compras capturadas automaticamente do Itaú, Bradesco e Mercado Pago via MacroDroid + Supabase</p>
+        </div>
+        <button type="button" class="btn btn-ghost btn-icon" data-close="notifModal" aria-label="Fechar">✕</button>
+      </div>
+
+      <div class="row-between" style="margin-bottom:12px;flex-wrap:wrap;gap:8px;">
+        <div class="row-wrap">
+          <button type="button" class="btn btn-sm" id="btnRefreshNotifs">Atualizar agora</button>
+          <button type="button" class="btn btn-sm" id="btnOpenMacroFromInbox">Como configurar no Android</button>
+        </div>
+        <button type="button" class="btn btn-primary btn-sm hidden" id="btnImportAllNotifs">Importar todas</button>
+      </div>
+
+      <div id="notifList" class="stack-sm"></div>
+
+      <div class="modal-footer">
+        <button type="button" class="btn" data-close="notifModal">Fechar</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Modal: MacroDroid Android Setup Guide -->
+  <div class="modal-backdrop hidden" id="macroModal" role="dialog" aria-modal="true" aria-labelledby="macroModalTitle">
+    <div class="modal modal-lg">
+      <div class="modal-header">
+        <div>
+          <h2 class="modal-title" id="macroModalTitle">Automação no Android (MacroDroid — Grátis)</h2>
+          <p class="card-sub">Capture automaticamente notificações do <strong>Itaú</strong>, <strong>Bradesco</strong> e <strong>Mercado Pago / Pix</strong></p>
+        </div>
+        <button type="button" class="btn btn-ghost btn-icon" data-close="macroModal" aria-label="Fechar">✕</button>
+      </div>
+
+      <div class="stack-md">
+        <div id="macroNotConfigured" class="banner hidden">
+          <div><strong>Primeiro conecte o Supabase grátis:</strong> vá em <strong>Ajustes → Sincronização em Tempo Real</strong>, rode o novo <code>supabase_schema.sql</code> no Supabase e salve sua URL, Chave e Código da família. Os campos abaixo serão preenchidos automaticamente!</div>
+        </div>
+
+        <div class="step-card">
+          <div class="font-bold"><span class="step-num">1</span>Prepare os seus bancos e o MacroDroid</div>
+          <p class="text-sm text-muted" style="margin:0;">
+            No Android, instale o app gratuito <strong>MacroDroid</strong> na Play Store e permita acesso às notificações. Depois, garanta que as notificações de compra/Pix estão ativadas no <strong>Itaú</strong>, <strong>Bradesco</strong> e <strong>Mercado Pago</strong>.
+          </p>
+        </div>
+
+        <div class="step-card">
+          <div class="font-bold"><span class="step-num">2</span>Crie a macro (Gatilho)</div>
+          <p class="text-sm text-muted" style="margin:0;">
+            No MacroDroid: <strong>Adicionar Macro</strong> → <strong>Gatilhos (+)</strong> → <strong>Eventos do Dispositivo</strong> → <strong>Notificação</strong> → <strong>Notificação Recebida</strong> → selecione os apps: <strong>Itaú / Itaú Cartões</strong>, <strong>Bradesco / Bradesco Cartões</strong> e <strong>Mercado Pago</strong> → Conteúdo: <strong>Qualquer conteúdo</strong>.
+          </p>
+        </div>
+
+        <div class="step-card">
+          <div class="font-bold"><span class="step-num">3</span>Ação: Requisição HTTP POST (copie e cole)</div>
+          <p class="text-sm text-muted" style="margin:0;">
+            Em <strong>Ações (+)</strong> → <strong>Web Interactions</strong> → <strong>HTTP Request</strong> → Método <strong>POST</strong>:
+          </p>
+
+          <div class="copy-field">
+            <div class="copy-field-head">
+              <span>URL</span>
+              <button type="button" class="btn btn-sm" data-copy-target="macroUrlCode">Copiar</button>
+            </div>
+            <pre class="code-block" id="macroUrlCode" style="margin:0;"></pre>
+          </div>
+
+          <div class="copy-field">
+            <div class="copy-field-head">
+              <span>Cabeçalhos (Headers)</span>
+              <button type="button" class="btn btn-sm" data-copy-target="macroHeadersCode">Copiar</button>
+            </div>
+            <pre class="code-block" id="macroHeadersCode" style="margin:0;"></pre>
+          </div>
+
+          <div class="copy-field">
+            <div class="copy-field-head">
+              <span>Corpo da requisição (Content Body — JSON)</span>
+              <button type="button" class="btn btn-sm" data-copy-target="macroBodyCode">Copiar</button>
+            </div>
+            <pre class="code-block" id="macroBodyCode" style="margin:0;"></pre>
+          </div>
+          <p class="text-sm text-muted" style="margin:0;">
+            Dica: marque <strong>Content-Type: application/json</strong>. No MacroDroid, <code>{not_app_name}</code>, <code>{not_title}</code> e <code>{not_text}</code> são preenchidos automaticamente (ou toque no botão <code>...</code> dentro do campo para inserir as variáveis pelo menu).
+          </p>
+        </div>
+
+        <div class="step-card">
+          <div class="font-bold"><span class="step-num">4</span>Testar leitura de notificação agora mesmo</div>
+          <p class="text-sm text-muted" style="margin:0;">
+            Cole abaixo um exemplo de notificação do seu banco para ver como o app reconhece valor, loja, cartão e categoria:
+          </p>
+          <textarea class="input" id="macroTestInput" rows="2" placeholder="Ex.: Compra aprovada no cartão Itaú final 1234 no valor de R$ 89,90 em PADARIA CENTRAL"></textarea>
+          <div class="row-wrap">
+            <button type="button" class="btn btn-sm" id="btnMacroTestParse">Testar reconhecimento</button>
+            <span class="text-sm text-muted" id="macroTestOutput"></span>
+          </div>
+        </div>
+      </div>
+
+      <div class="modal-footer">
+        <button type="button" class="btn btn-primary" data-close="macroModal">Entendi</button>
+      </div>
     </div>
   </div>
 

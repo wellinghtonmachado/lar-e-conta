@@ -1,4 +1,4 @@
-const CACHE_NAME = 'lar-e-conta-v1';
+const CACHE_NAME = 'lar-e-conta-v2';
 const ASSETS = [
   './',
   './index.html',

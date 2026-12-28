@@ -39,6 +39,10 @@
   let demoDismissed = false;
   let syncConfig = loadSyncConfig();
   let syncTimer = null;
+  let pendingNotifications = [];
+  let importRows = [];
+  let importLastText = '';
+  let importLastName = '';
 
   /* ---------------- Utilities ---------------- */
 
@@ -890,14 +894,20 @@
             <option value="cartao" ${filters.method === 'cartao' ? 'selected' : ''}>Cartão</option>
           </select>
         </div>
-        <div class="row-wrap mt-2 text-sm text-muted">
-          <span>${txs.length} lançamento(s)</span>
-          <span>·</span>
-          <span>Entradas: <strong class="text-success">${moneySpan(totalIn)}</strong></span>
-          <span>·</span>
-          <span>Saídas: <strong class="text-danger">${moneySpan(totalOut)}</strong></span>
-          <span>·</span>
-          <span>Saldo filtrado: <strong class="${totalIn - totalOut >= 0 ? 'text-success' : 'text-danger'}">${moneySpan(totalIn - totalOut)}</strong></span>
+        <div class="row-between mt-2 text-sm" style="flex-wrap:wrap;gap:8px;">
+          <div class="row-wrap text-muted">
+            <span>${txs.length} lançamento(s)</span>
+            <span>·</span>
+            <span>Entradas: <strong class="text-success">${moneySpan(totalIn)}</strong></span>
+            <span>·</span>
+            <span>Saídas: <strong class="text-danger">${moneySpan(totalOut)}</strong></span>
+            <span>·</span>
+            <span>Saldo filtrado: <strong class="${totalIn - totalOut >= 0 ? 'text-success' : 'text-danger'}">${moneySpan(totalIn - totalOut)}</strong></span>
+          </div>
+          <div class="row-wrap">
+            <button type="button" class="btn btn-sm" data-action="open-import-pix">Importar extrato (.csv / .ofx)</button>
+            <button type="button" class="btn btn-sm" data-action="open-notifs">Notificações Android</button>
+          </div>
         </div>
       </div>
 
@@ -1443,6 +1453,19 @@
     document.getElementById('currentMonthLabel').textContent = formatMonthLabel(currentMonth);
     document.getElementById('pageTitle').textContent = PAGE_TITLES[currentTab] || 'Resumo';
     document.getElementById('demoBanner').classList.toggle('hidden', !state.isDemo || demoDismissed);
+    const nb = document.getElementById('notifBanner');
+    if (nb) {
+      const count = pendingNotifications.length;
+      nb.classList.toggle('hidden', count === 0);
+      if (count > 0) {
+        const txt = document.getElementById('notifBannerText');
+        if (txt) {
+          txt.textContent = count === 1
+            ? '1 compra capturada do celular'
+            : `${count} compras capturadas do celular`;
+        }
+      }
+    }
     document.body.classList.toggle('privacy-blur', privacyHidden);
   }
 
@@ -1494,6 +1517,25 @@
     document.querySelectorAll('[data-action="new-tx"]').forEach((el) => el.addEventListener('click', () => openTxModal()));
     document.querySelectorAll('[data-action="new-fixed"]').forEach((el) => el.addEventListener('click', () => openTxModal(null, { nature: 'fixa', type: 'despesa' })));
     document.querySelectorAll('[data-action="new-card-tx"]').forEach((el) => el.addEventListener('click', () => openTxModal(null, { method: 'cartao', type: 'despesa' })));
+    document.querySelectorAll('[data-action="open-import-card"]').forEach((el) => el.addEventListener('click', () => openImportModal({ method: 'cartao', bankHint: 'auto' })));
+    document.querySelectorAll('[data-action="open-import-pix"]').forEach((el) => el.addEventListener('click', () => openImportModal({ method: 'pix', bankHint: 'mercadopago' })));
+    document.querySelectorAll('[data-action="open-notifs"]').forEach((el) => el.addEventListener('click', openNotifInboxModal));
+    document.querySelectorAll('[data-action="open-macro"]').forEach((el) => el.addEventListener('click', openMacroGuideModal));
+
+    const btnQuickSetupCards = document.getElementById('btnQuickSetupCards');
+    if (btnQuickSetupCards) {
+      btnQuickSetupCards.addEventListener('click', () => {
+        if (!state.cards.some((c) => /ita[uú]/i.test(c.name))) {
+          state.cards.push({ id: uid('card'), name: 'Itaú Cartão', owner: 'a', limit: 5000, closeDay: 3, dueDay: 10 });
+        }
+        if (!state.cards.some((c) => /bradesco/i.test(c.name))) {
+          state.cards.push({ id: uid('card'), name: 'Bradesco Cartão', owner: 'a', limit: 5000, closeDay: 12, dueDay: 20 });
+        }
+        saveState();
+        render();
+        toast('Cartões Itaú e Bradesco criados! Edite limite e datas quando quiser.');
+      });
+    }
 
     // Filters
     const fltSearch = document.getElementById('fltSearch');
@@ -2172,6 +2214,875 @@
         toast('Todos os dados foram zerados.');
       }
     });
+
+    // Settings quick buttons for import, notifications & MacroDroid
+    document.getElementById('btnOpenImportFromSettings').addEventListener('click', () => {
+      closeModal('settingsModal');
+      openImportModal({ method: 'cartao', bankHint: 'auto' });
+    });
+    document.getElementById('btnOpenMacroGuide').addEventListener('click', () => {
+      closeModal('settingsModal');
+      openMacroGuideModal();
+    });
+    document.getElementById('btnOpenNotifFromSettings').addEventListener('click', () => {
+      closeModal('settingsModal');
+      openNotifInboxModal();
+    });
+    document.getElementById('btnOpenNotifInbox').addEventListener('click', openNotifInboxModal);
+    document.getElementById('btnOpenMacroFromInbox').addEventListener('click', () => {
+      closeModal('notifModal');
+      openMacroGuideModal();
+    });
+    document.getElementById('btnRefreshNotifs').addEventListener('click', () => fetchPendingNotifications(false));
+    document.getElementById('btnImportAllNotifs').addEventListener('click', importAllNotifications);
+
+    // Import modal events
+    const fileInput = document.getElementById('importFileInput');
+    fileInput.addEventListener('change', (e) => {
+      if (e.target.files && e.target.files[0]) handleImportFile(e.target.files[0]);
+      e.target.value = '';
+    });
+
+    const dz = document.getElementById('importDropzone');
+    dz.addEventListener('dragover', (e) => { e.preventDefault(); dz.classList.add('dragover'); });
+    dz.addEventListener('dragleave', () => dz.classList.remove('dragover'));
+    dz.addEventListener('drop', (e) => {
+      e.preventDefault();
+      dz.classList.remove('dragover');
+      if (e.dataTransfer && e.dataTransfer.files && e.dataTransfer.files[0]) {
+        handleImportFile(e.dataTransfer.files[0]);
+      }
+    });
+
+    document.getElementById('importMethod').addEventListener('change', () => {
+      const isCard = document.getElementById('importMethod').value === 'cartao';
+      document.getElementById('importCardWrap').classList.toggle('hidden', !isCard);
+    });
+
+    document.getElementById('importBankHint').addEventListener('change', () => {
+      const hint = document.getElementById('importBankHint').value;
+      if (hint === 'mercadopago') {
+        document.getElementById('importMethod').value = 'pix';
+      } else if (hint === 'itau' || hint === 'bradesco') {
+        document.getElementById('importMethod').value = 'cartao';
+        autoSelectMatchingCard(hint);
+      }
+      document.getElementById('importCardWrap').classList.toggle('hidden', document.getElementById('importMethod').value !== 'cartao');
+      if (importLastText) {
+        processImportText(importLastText, importLastName);
+      }
+    });
+
+    document.getElementById('btnImportSelectAll').addEventListener('click', () => {
+      const onlyExp = document.getElementById('importOnlyExpenses').checked;
+      importRows.forEach((r) => {
+        if (onlyExp && r.type === 'receita') r.selected = false;
+        else r.selected = true;
+      });
+      renderImportPreview();
+    });
+
+    document.getElementById('btnImportSelectNone').addEventListener('click', () => {
+      importRows.forEach((r) => { r.selected = false; });
+      renderImportPreview();
+    });
+
+    document.getElementById('importOnlyExpenses').addEventListener('change', (e) => {
+      if (e.target.checked) {
+        importRows.forEach((r) => { if (r.type === 'receita') r.selected = false; });
+      }
+      renderImportPreview();
+    });
+
+    document.getElementById('btnConfirmImport').addEventListener('click', confirmImport);
+
+    // MacroDroid copy buttons & parser test
+    document.querySelectorAll('[data-copy-target]').forEach((btn) => {
+      btn.addEventListener('click', async () => {
+        const target = document.getElementById(btn.dataset.copyTarget);
+        if (!target) return;
+        try {
+          await navigator.clipboard.writeText(target.textContent);
+          toast('Copiado!');
+        } catch {
+          const sel = window.getSelection();
+          const range = document.createRange();
+          range.selectNodeContents(target);
+          sel.removeAllRanges();
+          sel.addRange(range);
+          toast('Texto selecionado — copie manualmente.');
+        }
+      });
+    });
+
+    document.getElementById('btnMacroTestParse').addEventListener('click', () => {
+      const txt = document.getElementById('macroTestInput').value.trim();
+      const out = document.getElementById('macroTestOutput');
+      if (!txt) {
+        out.textContent = 'Cole uma notificação de exemplo primeiro.';
+        return;
+      }
+      const parsed = parseBankNotification('', txt, 'auto');
+      if (!parsed.amount) {
+        out.textContent = 'Não encontrei um valor em R$ nessa mensagem.';
+        return;
+      }
+      const cardMatch = findCardByHint(parsed.cardHint, parsed.appDetected);
+      out.innerHTML = `Reconhecido: <strong>${parsed.type === 'receita' ? 'Entrada' : 'Despesa'}</strong> · <strong>${formatBRL(parsed.amount)}</strong> · ${escapeHtml(parsed.description)} · ${escapeHtml(methodLabel(parsed.method))}${cardMatch ? ` (${escapeHtml(cardMatch.name)})` : ''} · Categoria: <strong>${escapeHtml(parsed.category)}</strong>${parsed.installmentTotal > 1 ? ` · ${parsed.installmentTotal}x` : ''}`;
+    });
+  }
+
+  /* ---------------- CSV / OFX Importer (Itaú, Bradesco, Mercado Pago/Pix) ---------------- */
+
+  function normalizeText(str) {
+    return String(str || '')
+      .toLowerCase()
+      .normalize('NFD')
+      .replace(/[\u0300-\u036f]/g, '')
+      .replace(/[^a-z0-9]+/g, ' ')
+      .trim();
+  }
+
+  function guessCategory(desc, type = 'despesa') {
+    const n = normalizeText(desc);
+    if (type === 'receita') {
+      if (/salario|folha|pagto empresa|vencimento/.test(n)) return 'Salário';
+      if (/rendimento|dividendo|juros|cdb|tesouro|fii|cofrinho/.test(n)) return 'Dividendos / Rendimentos';
+      if (/estorno|reembolso|devolucao/.test(n)) return 'Reembolso';
+      if (/freela|extra|servico/.test(n)) return 'Renda Extra';
+      return 'Outros';
+    }
+    if (/mercado\s*livre|mercadolivre|amazon(?!\s*prime)|shopee|magalu|magazine luiza|casas bahia|americanas|shein|aliexpress/.test(n)) return 'Outros';
+    if (/supermerc|mercado|carrefour|assai|atacad|pao de acucar|extra |hortifruti|acougue|padaria|swift|sam s|oba/.test(n)) return 'Supermercado';
+    if (/ifood|rappi|mcdonald|burger|restaurante|pizzaria|lanchonete|cafe|starbucks|churrasc|boteco|bar |padaria|sushi|sorvet/.test(n)) return 'Alimentação Fora';
+    if (/uber|99app|99\*|cabify|posto |shell|ipiranga|br petrobras|combustivel|gasolina|etanol|estacionamento|sem parar|veloe|pedagio|metro|bilhete|onibus/.test(n)) return 'Transporte';
+    if (/farmac|drogasil|droga raia|drogaria|pacheco|panvel|ultrafarma|hospital|clinica|laboratorio|medico|dentista|unimed|amil|sulamerica|bradesco saude/.test(n)) return 'Saúde';
+    if (/netflix|spotify|amazon prime|prime video|disney|hbo|max |globoplay|youtube|icloud|apple\.com|google |deezer|chatgpt|openai/.test(n)) return 'Assinaturas';
+    if (/aluguel|condominio|iptu|quintoandar|imobiliaria|leroy|telhanorte|casa e construcao/.test(n)) return 'Moradia';
+    if (/enel|light|cemig|copel|celesc|sabesp|sanepar|cedae|comgas|vivo|claro|tim |oi fibra|internet|energia|agua /.test(n)) return 'Contas da Casa';
+    if (/escola|faculdade|curso|udemy|alura|livraria|colegio|mensalidade/.test(n)) return 'Educação';
+    if (/cinema|ingresso|sympla|teatro|show|hotel|airbnb|booking|decolar|latam|azul|gol |viagem/.test(n)) return 'Lazer';
+    if (/renner|riachuelo|zara|cea|c&a|shein|nike|adidas|calcados|centauro|roupa/.test(n)) return 'Vestuário';
+    if (/petz|cobasi|veterinar|pet shop/.test(n)) return 'Filhos / Pets';
+    return 'Outros';
+  }
+
+  function parseBRNumber(raw) {
+    if (raw === null || raw === undefined) return NaN;
+    let s = String(raw).trim();
+    if (!s) return NaN;
+    let neg = false;
+    if (/^\(.*\)$/.test(s)) { neg = true; s = s.slice(1, -1); }
+    if (s.includes('-')) { neg = true; s = s.replace(/-/g, ''); }
+    s = s.replace(/R\$|\s/gi, '');
+    if (!s) return NaN;
+    const lastComma = s.lastIndexOf(',');
+    const lastDot = s.lastIndexOf('.');
+    if (lastComma > lastDot) {
+      s = s.replace(/\./g, '').replace(',', '.');
+    } else if (lastDot > lastComma && lastComma !== -1) {
+      s = s.replace(/,/g, '');
+    } else if (lastDot !== -1 && /\.\d{3}$/.test(s) && !/\.\d{1,2}$/.test(s)) {
+      s = s.replace(/\./g, '');
+    }
+    const n = parseFloat(s.replace(/[^0-9.]/g, ''));
+    if (Number.isNaN(n)) return NaN;
+    return neg ? -n : n;
+  }
+
+  function parseAnyDate(raw) {
+    if (!raw) return null;
+    const s = String(raw).trim().replace(/^["']|["']$/g, '');
+    // ISO YYYY-MM-DD
+    let m = s.match(/^(\d{4})-(\d{2})-(\d{2})/);
+    if (m) return `${m[1]}-${m[2]}-${m[3]}`;
+    // OFX YYYYMMDD...
+    m = s.match(/^(\d{4})(\d{2})(\d{2})/);
+    if (m && Number(m[2]) >= 1 && Number(m[2]) <= 12) return `${m[1]}-${m[2]}-${m[3]}`;
+    // BR DD/MM/YYYY or DD-MM-YYYY
+    m = s.match(/^(\d{1,2})[\/.-](\d{1,2})[\/.-](\d{2,4})/);
+    if (m) {
+      const dd = m[1].padStart(2, '0');
+      const mm = m[2].padStart(2, '0');
+      const yy = m[3].length === 2 ? `20${m[3]}` : m[3];
+      return `${yy}-${mm}-${dd}`;
+    }
+    // Short BR DD/MM (uses currentMonth year)
+    m = s.match(/^(\d{1,2})\/(\d{1,2})$/);
+    if (m) {
+      const yr = currentMonth.slice(0, 4);
+      return `${yr}-${m[2].padStart(2, '0')}-${m[1].padStart(2, '0')}`;
+    }
+    return null;
+  }
+
+  function detectInstallmentInText(text) {
+    const m = String(text || '').match(/(?:parcela\s*)?(\d{1,2})\s*\/\s*(\d{1,2})\b/i);
+    if (m) {
+      const idx = Number(m[1]);
+      const tot = Number(m[2]);
+      if (idx >= 1 && tot >= 2 && tot <= 48 && idx <= tot) {
+        return { index: idx, total: tot };
+      }
+    }
+    const m2 = String(text || '').match(/\b(?:em\s+)?(\d{1,2})x\b/i);
+    if (m2) {
+      const tot = Number(m2[1]);
+      if (tot >= 2 && tot <= 36) return { index: 1, total: tot };
+    }
+    return { index: 1, total: 1 };
+  }
+
+  function isInvoicePaymentLine(desc) {
+    const n = normalizeText(desc);
+    return /pagamento efetuado|pagto fatura|pagamento de fatura|obrigado pelo pagamento|debito automatico fatura|pagamento recebido|pagamento via pix fatura|inclusao de pagamento/.test(n);
+  }
+
+  function isDuplicateTx(date, amount, desc, fitId = null) {
+    const norm = normalizeText(desc);
+    return state.transactions.some((tx) => {
+      if (fitId && tx.externalId && tx.externalId === fitId) return true;
+      if (tx.date === date && Math.abs(Number(tx.amount) - Number(amount)) < 0.02) {
+        const tn = normalizeText(tx.description);
+        if (!norm || !tn) return false;
+        return tn === norm || tn.includes(norm.slice(0, 12)) || norm.includes(tn.slice(0, 12));
+      }
+      return false;
+    });
+  }
+
+  function parseOFX(text) {
+    const rows = [];
+    const blocks = text.split(/<STMTTRN>/i).slice(1);
+    const getTag = (block, tag) => {
+      const re = new RegExp(`<${tag}>([^<\\r\\n]+)`, 'i');
+      const m = block.match(re);
+      return m ? m[1].trim() : '';
+    };
+    const isCardOfx = /<CCSTMTRS>|<CREDITCARDMSGSRSV1>/i.test(text);
+
+    blocks.forEach((rawBlock) => {
+      const block = rawBlock.split(/<\/STMTTRN>/i)[0];
+      const dtRaw = getTag(block, 'DTPOSTED');
+      const amtRaw = getTag(block, 'TRNAMT');
+      const memo = getTag(block, 'MEMO') || getTag(block, 'NAME') || 'Lançamento importado';
+      const fitId = getTag(block, 'FITID') || null;
+      const date = parseAnyDate(dtRaw);
+      const val = parseBRNumber(amtRaw);
+      if (!date || Number.isNaN(val) || val === 0) return;
+
+      const isPayment = isInvoicePaymentLine(memo);
+      const type = val < 0 ? 'despesa' : 'receita';
+      const absAmount = Math.abs(val);
+      const inst = detectInstallmentInText(memo);
+      const dup = isDuplicateTx(date, absAmount, memo, fitId);
+      rows.push({
+        externalId: fitId,
+        date,
+        description: memo.replace(/\s+/g, ' ').trim(),
+        amount: absAmount,
+        type,
+        category: guessCategory(memo, type),
+        installmentIndex: inst.index,
+        installmentTotal: inst.total,
+        isDuplicate: dup,
+        isPayment,
+        selected: !dup && !isPayment
+      });
+    });
+
+    return { rows, detectedBank: isCardOfx ? 'cartao' : 'auto' };
+  }
+
+  function splitCSVLine(line, delim) {
+    const out = [];
+    let cur = '';
+    let inQuotes = false;
+    for (let i = 0; i < line.length; i++) {
+      const ch = line[i];
+      if (ch === '"') {
+        if (inQuotes && line[i + 1] === '"') { cur += '"'; i++; }
+        else inQuotes = !inQuotes;
+      } else if (ch === delim && !inQuotes) {
+        out.push(cur.trim());
+        cur = '';
+      } else {
+        cur += ch;
+      }
+    }
+    out.push(cur.trim());
+    return out;
+  }
+
+  function detectBankFromCsv(text) {
+    const low = text.toLowerCase();
+    if (low.includes('release_date') || low.includes('transaction_net_amount') || low.includes('mercado pago') || low.includes('mercadopago')) {
+      return 'mercadopago';
+    }
+    if (low.includes('bradesco') || (low.includes('docto') && low.includes('débito'))) return 'bradesco';
+    if (low.includes('itau') || low.includes('itaú') || low.includes('lançamento')) return 'itau';
+    return 'auto';
+  }
+
+  function parseCSV(text, bankHint = 'auto') {
+    const lines = text.replace(/^\uFEFF/, '').split(/\r?\n/).filter((l) => l.trim().length > 0);
+    if (lines.length === 0) return { rows: [], detectedBank: 'auto' };
+
+    const detectedBank = bankHint === 'auto' ? detectBankFromCsv(text) : bankHint;
+
+    // Pick delimiter based on first 10 lines
+    const sample = lines.slice(0, 10).join('\n');
+    const counts = {
+      ';': (sample.match(/;/g) || []).length,
+      ',': (sample.match(/,/g) || []).length,
+      '\t': (sample.match(/\t/g) || []).length
+    };
+    const delim = counts[';'] >= counts[','] && counts[';'] >= counts['\t']
+      ? ';'
+      : counts['\t'] > counts[','] ? '\t' : ',';
+
+    // Find header line (contains date + description/amount hints)
+    let headerIdx = -1;
+    let headers = [];
+    for (let i = 0; i < Math.min(lines.length, 20); i++) {
+      const cols = splitCSVLine(lines[i], delim).map((c) => normalizeText(c));
+      const hasDate = cols.some((c) => /data|date|dt |release/.test(c));
+      const hasVal = cols.some((c) => /valor|amount|debito|credito|total|saldo/.test(c));
+      if (hasDate && hasVal) {
+        headerIdx = i;
+        headers = cols;
+        break;
+      }
+    }
+
+    let dateCol = -1, descCol = -1, valCol = -1, debitCol = -1, creditCol = -1, instCol = -1, refCol = -1;
+    if (headerIdx !== -1) {
+      headers.forEach((h, idx) => {
+        if (dateCol === -1 && /data|date|release date/.test(h)) dateCol = idx;
+        if (descCol === -1 && /descricao|lancamento|estabelecimento|historico|title|titulo|memo|transaction type|nome/.test(h)) descCol = idx;
+        if (debitCol === -1 && /debito|saida/.test(h)) debitCol = idx;
+        if (creditCol === -1 && /credito|entrada/.test(h)) creditCol = idx;
+        if (valCol === -1 && /transaction net amount|net amount|valor|amount|total/.test(h) && !/saldo/.test(h)) valCol = idx;
+        if (instCol === -1 && /parcela|installment/.test(h)) instCol = idx;
+        if (refCol === -1 && /reference id|id|codigo|docto/.test(h)) refCol = idx;
+      });
+    }
+
+    const startRow = headerIdx !== -1 ? headerIdx + 1 : 0;
+    const rows = [];
+
+    for (let i = startRow; i < lines.length; i++) {
+      const cols = splitCSVLine(lines[i], delim);
+      if (cols.length < 2) continue;
+
+      let date = dateCol !== -1 ? parseAnyDate(cols[dateCol]) : null;
+      if (!date) {
+        for (const c of cols) {
+          const d = parseAnyDate(c);
+          if (d) { date = d; break; }
+        }
+      }
+      if (!date) continue;
+
+      let signedVal = NaN;
+      if (debitCol !== -1 || creditCol !== -1) {
+        const deb = debitCol !== -1 ? parseBRNumber(cols[debitCol]) : NaN;
+        const cre = creditCol !== -1 ? parseBRNumber(cols[creditCol]) : NaN;
+        if (!Number.isNaN(deb) && deb !== 0) signedVal = -Math.abs(deb);
+        else if (!Number.isNaN(cre) && cre !== 0) signedVal = Math.abs(cre);
+      }
+      if (Number.isNaN(signedVal) && valCol !== -1) {
+        signedVal = parseBRNumber(cols[valCol]);
+      }
+      if (Number.isNaN(signedVal)) {
+        // Fallback: take last numeric column
+        for (let k = cols.length - 1; k >= 0; k--) {
+          if (k === dateCol) continue;
+          const v = parseBRNumber(cols[k]);
+          if (!Number.isNaN(v) && v !== 0) { signedVal = v; break; }
+        }
+      }
+      if (Number.isNaN(signedVal) || signedVal === 0) continue;
+
+      let desc = descCol !== -1 && cols[descCol] ? cols[descCol] : '';
+      if (!desc) {
+        desc = cols.find((c, idx) => idx !== dateCol && idx !== valCol && c && !/^-?[\d.,R$\s]+$/.test(c)) || 'Lançamento';
+      }
+      desc = desc.replace(/\s+/g, ' ').trim();
+      if (/^saldo\b|^total\b/i.test(desc)) continue;
+
+      // Credit card CSVs (like Itaú) often show purchases as positive numbers!
+      const isCardHint = detectedBank !== 'mercadopago' && (detectedBank === 'itau' || detectedBank === 'bradesco' || document.getElementById('importMethod').value === 'cartao');
+      let type = signedVal < 0 ? 'despesa' : 'receita';
+      const isPayment = isInvoicePaymentLine(desc);
+      if (isCardHint && !isPayment && debitCol === -1 && creditCol === -1 && signedVal > 0 && !/estorno|credito|reembolso|devolucao|pix recebido/i.test(desc)) {
+        type = 'despesa';
+      }
+      const absAmount = Math.abs(signedVal);
+
+      const instText = instCol !== -1 && cols[instCol] ? cols[instCol] : desc;
+      const inst = detectInstallmentInText(instText);
+      const refId = refCol !== -1 && cols[refCol] ? `${detectedBank}_${cols[refCol]}` : null;
+      const dup = isDuplicateTx(date, absAmount, desc, refId);
+
+      rows.push({
+        externalId: refId,
+        date,
+        description: desc,
+        amount: absAmount,
+        type,
+        category: guessCategory(desc, type),
+        installmentIndex: inst.index,
+        installmentTotal: inst.total,
+        isDuplicate: dup,
+        isPayment,
+        selected: !dup && !isPayment
+      });
+    }
+
+    return { rows, detectedBank };
+  }
+
+  function autoSelectMatchingCard(bankHint) {
+    const sel = document.getElementById('importCardId');
+    if (!sel || state.cards.length === 0) return;
+    const match = state.cards.find((c) => normalizeText(c.name).includes(bankHint));
+    if (match) sel.value = match.id;
+  }
+
+  function openImportModal(defaults = {}) {
+    importRows = [];
+    importLastText = '';
+    importLastName = '';
+    document.getElementById('importConfigSection').classList.add('hidden');
+    document.getElementById('btnConfirmImport').disabled = true;
+    document.getElementById('importMethod').value = defaults.method || 'cartao';
+    document.getElementById('importBankHint').value = defaults.bankHint || 'auto';
+    document.getElementById('importOnlyExpenses').checked = false;
+    populateMemberSelect('importMember', true);
+
+    const cardSel = document.getElementById('importCardId');
+    if (state.cards.length === 0) {
+      cardSel.innerHTML = `<option value="">Nenhum cartão (crie em Cartões)</option>`;
+    } else {
+      cardSel.innerHTML = state.cards.map((c) => `<option value="${c.id}">${escapeHtml(c.name)}</option>`).join('');
+    }
+    document.getElementById('importCardWrap').classList.toggle('hidden', document.getElementById('importMethod').value !== 'cartao');
+    openModal('importModal');
+  }
+
+  function handleImportFile(file) {
+    const reader = new FileReader();
+    reader.onload = () => {
+      const buf = new Uint8Array(reader.result);
+      let text = '';
+      try {
+        text = new TextDecoder('utf-8', { fatal: true }).decode(buf);
+      } catch {
+        text = new TextDecoder('iso-8859-1').decode(buf);
+      }
+      importLastText = text;
+      importLastName = file.name || 'arquivo';
+      processImportText(text, importLastName);
+    };
+    reader.readAsArrayBuffer(file);
+  }
+
+  function processImportText(text, fileName) {
+    const hint = document.getElementById('importBankHint').value;
+    const isOfx = /\.ofx$/i.test(fileName) || /<OFX>|<STMTTRN>/i.test(text);
+    const result = isOfx ? parseOFX(text) : parseCSV(text, hint);
+    importRows = result.rows;
+
+    if (hint === 'auto' && result.detectedBank === 'mercadopago') {
+      document.getElementById('importBankHint').value = 'mercadopago';
+      document.getElementById('importMethod').value = 'pix';
+      document.getElementById('importCardWrap').classList.add('hidden');
+    } else if (hint === 'auto' && (result.detectedBank === 'itau' || result.detectedBank === 'bradesco')) {
+      document.getElementById('importBankHint').value = result.detectedBank;
+      document.getElementById('importMethod').value = 'cartao';
+      document.getElementById('importCardWrap').classList.remove('hidden');
+      autoSelectMatchingCard(result.detectedBank);
+    }
+
+    if (importRows.length === 0) {
+      toast('Não consegui identificar lançamentos neste arquivo. Verifique se é um CSV ou OFX válido.');
+      document.getElementById('importConfigSection').classList.add('hidden');
+      document.getElementById('btnConfirmImport').disabled = true;
+      return;
+    }
+
+    document.getElementById('importConfigSection').classList.remove('hidden');
+    renderImportPreview();
+    toast(`${importRows.length} item(ns) lido(s) de "${fileName}". Revise antes de importar.`);
+  }
+
+  function renderImportPreview() {
+    const tbody = document.getElementById('importPreviewBody');
+    const selected = importRows.filter((r) => r.selected);
+    const sumExp = selected.filter((r) => r.type === 'despesa').reduce((s, r) => s + r.amount, 0);
+    const sumInc = selected.filter((r) => r.type === 'receita').reduce((s, r) => s + r.amount, 0);
+
+    document.getElementById('importSummary').innerHTML = `${selected.length}/${importRows.length} selecionado(s) · Saídas: <span class="text-danger">${formatBRL(sumExp)}</span>${sumInc > 0 ? ` · Entradas: <span class="text-success">${formatBRL(sumInc)}</span>` : ''}`;
+    document.getElementById('btnConfirmImport').disabled = selected.length === 0;
+    document.getElementById('btnConfirmImport').textContent = selected.length > 0 ? `Importar ${selected.length} lançamento(s)` : 'Importar selecionados';
+
+    tbody.innerHTML = importRows.map((row, idx) => {
+      const catList = row.type === 'receita' ? INCOME_CATEGORIES : EXPENSE_CATEGORIES;
+      return `
+        <tr class="${row.isDuplicate || row.isPayment ? 'row-dup' : ''}">
+          <td><input type="checkbox" data-imp-chk="${idx}" ${row.selected ? 'checked' : ''} /></td>
+          <td class="tabular" style="white-space:nowrap;">${formatDateBR(row.date)}</td>
+          <td>
+            <div class="font-semibold">${escapeHtml(row.description)}</div>
+            <div class="row-wrap" style="gap:4px;margin-top:2px;">
+              ${row.installmentTotal > 1 ? `<span class="badge badge-warning">${row.installmentIndex}/${row.installmentTotal}</span>` : ''}
+              ${row.isDuplicate ? `<span class="badge badge-warning">Possível duplicado</span>` : ''}
+              ${row.isPayment ? `<span class="badge">Pgto fatura</span>` : ''}
+            </div>
+          </td>
+          <td>
+            <select class="select" data-imp-cat="${idx}" style="padding:4px 6px;font-size:12px;">
+              ${catList.map((c) => `<option value="${escapeHtml(c)}" ${c === row.category ? 'selected' : ''}>${escapeHtml(c)}</option>`).join('')}
+            </select>
+          </td>
+          <td style="text-align:right;white-space:nowrap;" class="font-bold ${row.type === 'receita' ? 'text-success' : 'text-danger'}">
+            ${row.type === 'receita' ? '+' : '-'}${formatBRL(row.amount)}
+          </td>
+        </tr>
+      `;
+    }).join('');
+
+    tbody.querySelectorAll('[data-imp-chk]').forEach((el) => {
+      el.addEventListener('change', () => {
+        const i = Number(el.dataset.impChk);
+        importRows[i].selected = el.checked;
+        renderImportPreview();
+      });
+    });
+    tbody.querySelectorAll('[data-imp-cat]').forEach((el) => {
+      el.addEventListener('change', () => {
+        const i = Number(el.dataset.impCat);
+        importRows[i].category = el.value;
+      });
+    });
+  }
+
+  function confirmImport() {
+    const selected = importRows.filter((r) => r.selected);
+    if (selected.length === 0) return;
+    const method = document.getElementById('importMethod').value;
+    const cardId = method === 'cartao' ? (document.getElementById('importCardId').value || null) : null;
+    const member = document.getElementById('importMember').value;
+
+    selected.forEach((r) => {
+      state.transactions.push({
+        id: uid('tx'),
+        groupId: null,
+        externalId: r.externalId || null,
+        type: r.type,
+        description: r.description,
+        amount: r.amount,
+        date: r.date,
+        category: r.category,
+        member,
+        nature: 'variavel',
+        method: r.type === 'receita' && method === 'cartao' ? 'cartao' : method,
+        cardId: r.type === 'receita' && method !== 'cartao' ? null : cardId,
+        installmentIndex: r.installmentIndex || 1,
+        installmentTotal: r.installmentTotal || 1,
+        paid: method !== 'cartao',
+        shared: true
+      });
+    });
+
+    currentMonth = selected[0].date.slice(0, 7);
+    saveState();
+    closeModal('importModal');
+    render();
+    toast(`${selected.length} lançamento(s) importado(s) com sucesso!`);
+  }
+
+  /* ---------------- Android Notification Parser & Supabase Inbox ---------------- */
+
+  function parseBankNotification(title, body, appSource = '') {
+    const combined = `${title || ''} ${body || ''}`.trim();
+    const norm = normalizeText(`${appSource} ${combined}`);
+
+    // Detect bank/source
+    let appDetected = 'android';
+    if (norm.includes('itau')) appDetected = 'itau';
+    else if (norm.includes('bradesco')) appDetected = 'bradesco';
+    else if (norm.includes('mercado pago') || norm.includes('mercadopago')) appDetected = 'mercadopago';
+
+    // Extract R$ amount
+    const amtMatch = combined.match(/R\$\s*([\d.]+,\d{2}|\d+(?:[.,]\d{1,2})?)/i);
+    const amount = amtMatch ? Math.abs(parseBRNumber(amtMatch[1])) : NaN;
+
+    // Detect type (income vs expense)
+    const isIncome = /recebeu|recebido|pix recebido|estorno|devolucao|credito recebido|entrada de/.test(norm);
+    const type = isIncome ? 'receita' : 'despesa';
+
+    // Detect payment method
+    let method = 'cartao';
+    if (/\bpix\b/.test(norm) || appDetected === 'mercadopago' && /pagou|transferencia|enviou|recebeu/.test(norm)) {
+      method = 'pix';
+    } else if (/debito|compra no debito/.test(norm)) {
+      method = 'debito';
+    }
+
+    // Detect card final digits or bank hint
+    const finalMatch = combined.match(/(?:final|cart[aã]o|terminad[oa]\s+em|\*{2,4})\s*(\d{4})/i);
+    const cardHint = finalMatch ? finalMatch[1] : (appDetected === 'itau' || appDetected === 'bradesco' ? appDetected : '');
+
+    // Extract merchant/recipient
+    let desc = '';
+    const merchPatterns = [
+      /(?:em|no estabelecimento|para)\s+([A-ZÀ-ÿ0-9*][A-Za-zÀ-ÿ0-9\s.*&/-]{2,42}?)(?:\s+(?:no cart[aã]o|cart[aã]o|final|em\s+\d{1,2}x|dia|\d{2}\/\d{2}|com\s+sucesso|aprovad)|[.,;]|$)/i,
+      /(?:compra de R\$\s*[\d.,]+(?:\s+aprovada)?\s+em\s+)([^.,;]+)/i,
+      /(?:pix\s+(?:recebido\s+)?de\s+R\$\s*[\d.,]+\s+de\s+)([^.,;]+)/i,
+      /(?:pagou\s+R\$\s*[\d.,]+\s+(?:para|a)\s+)([^.,;]+)/i
+    ];
+    for (const pat of merchPatterns) {
+      const mm = combined.match(pat);
+      if (mm && mm[1]) { desc = mm[1].trim(); break; }
+    }
+    if (!desc) desc = (body || title || 'Compra via notificação').slice(0, 48).trim();
+    if (isIncome && /\bpix\b/.test(norm) && !/^pix/i.test(desc)) desc = `Pix de ${desc}`;
+
+    const inst = detectInstallmentInText(combined);
+    const category = guessCategory(desc, type);
+
+    return {
+      appDetected,
+      amount: Number.isNaN(amount) ? 0 : amount,
+      type,
+      method,
+      cardHint,
+      description: desc,
+      installmentTotal: inst.total,
+      category
+    };
+  }
+
+  function findCardByHint(hint, fallbackApp = '') {
+    if (state.cards.length === 0) return null;
+    if (hint) {
+      const h = normalizeText(hint);
+      const exact = state.cards.find((c) => normalizeText(c.name).includes(h));
+      if (exact) return exact;
+    }
+    if (fallbackApp) {
+      const f = normalizeText(fallbackApp);
+      const byApp = state.cards.find((c) => normalizeText(c.name).includes(f));
+      if (byApp) return byApp;
+    }
+    return null;
+  }
+
+  async function fetchPendingNotifications(silent = true) {
+    if (!isSyncConfigured()) {
+      if (!silent) toast('Conecte o Supabase em Ajustes primeiro.');
+      return [];
+    }
+    const base = syncConfig.url.replace(/\/$/, '');
+    const url = `${base}/rest/v1/incoming_notifications?household_code=eq.${encodeURIComponent(syncConfig.code)}&status=eq.pending&order=created_at.desc&limit=50`;
+    try {
+      const res = await fetch(url, {
+        headers: {
+          'apikey': syncConfig.key,
+          'Authorization': `Bearer ${syncConfig.key}`
+        }
+      });
+      if (!res.ok) throw new Error(`HTTP ${res.status}`);
+      pendingNotifications = await res.json();
+      updateHeaderBrand();
+      if (!document.getElementById('notifModal').classList.contains('hidden')) {
+        renderNotifInbox();
+      }
+      if (!silent) {
+        toast(pendingNotifications.length > 0
+          ? `${pendingNotifications.length} notificação(ões) pendente(s)!`
+          : 'Nenhuma notificação nova no momento.');
+      }
+      return pendingNotifications;
+    } catch (err) {
+      console.warn('Erro ao buscar notificações:', err);
+      if (!silent) toast('Verifique se rodou o novo supabase_schema.sql no Supabase.');
+      return [];
+    }
+  }
+
+  async function markNotificationStatus(id, status) {
+    if (!isSyncConfigured()) return;
+    const base = syncConfig.url.replace(/\/$/, '');
+    const url = `${base}/rest/v1/incoming_notifications?id=eq.${encodeURIComponent(id)}&household_code=eq.${encodeURIComponent(syncConfig.code)}`;
+    try {
+      await fetch(url, {
+        method: 'PATCH',
+        headers: {
+          'Content-Type': 'application/json',
+          'apikey': syncConfig.key,
+          'Authorization': `Bearer ${syncConfig.key}`,
+          'Prefer': 'return=minimal'
+        },
+        body: JSON.stringify({ status })
+      });
+    } catch (err) {
+      console.warn('Erro ao atualizar status da notificação:', err);
+    }
+  }
+
+  function openNotifInboxModal() {
+    openModal('notifModal');
+    renderNotifInbox();
+    if (isSyncConfigured()) {
+      fetchPendingNotifications(true);
+    }
+  }
+
+  function renderNotifInbox() {
+    const listEl = document.getElementById('notifList');
+    const btnAll = document.getElementById('btnImportAllNotifs');
+    if (!isSyncConfigured()) {
+      btnAll.classList.add('hidden');
+      listEl.innerHTML = `
+        <div class="empty-state">
+          <div class="font-bold">Supabase ainda não conectado</div>
+          <p>Para receber automaticamente notificações do Itaú, Bradesco e Mercado Pago via MacroDroid, conecte sua conta gratuita do Supabase em <strong>Ajustes</strong>.</p>
+          <button type="button" class="btn btn-primary btn-sm" id="btnNotifGoSettings">Abrir Ajustes</button>
+        </div>
+      `;
+      const go = document.getElementById('btnNotifGoSettings');
+      if (go) go.addEventListener('click', () => { closeModal('notifModal'); openSettingsModal(); });
+      return;
+    }
+
+    if (pendingNotifications.length === 0) {
+      btnAll.classList.add('hidden');
+      listEl.innerHTML = `
+        <div class="empty-state">
+          <div class="font-bold">Tudo em dia!</div>
+          <p>Nenhuma notificação nova pendente. Assim que o MacroDroid capturar uma compra do Itaú, Bradesco ou Mercado Pago, ela aparecerá aqui.</p>
+        </div>
+      `;
+      return;
+    }
+
+    btnAll.classList.remove('hidden');
+    listEl.innerHTML = pendingNotifications.map((n) => {
+      const p = parseBankNotification(n.title, n.body, n.app_source);
+      const cardMatch = findCardByHint(p.cardHint || p.appDetected);
+      const dt = n.created_at ? n.created_at.slice(0, 10) : getTodayISO();
+      return `
+        <div class="notif-item" data-notif-card="${n.id}">
+          <div class="row-between" style="flex-wrap:wrap;gap:6px;">
+            <div class="row-wrap">
+              <span class="badge badge-member-a">${escapeHtml(n.app_source || p.appDetected)}</span>
+              <span class="text-sm text-muted">${formatDateBR(dt)}</span>
+            </div>
+            <strong class="${p.type === 'receita' ? 'text-success' : 'text-danger'} tabular">${p.amount > 0 ? formatBRL(p.amount) : 'Valor não detectado'}</strong>
+          </div>
+          <div class="notif-raw">${escapeHtml(n.title ? `${n.title}: ` : '')}${escapeHtml(n.body || '')}</div>
+          <div class="row-between" style="flex-wrap:wrap;gap:8px;">
+            <div class="text-sm">
+              <strong>${escapeHtml(p.description)}</strong> · ${escapeHtml(methodLabel(p.method))}${cardMatch ? ` (${escapeHtml(cardMatch.name)})` : ''} · ${escapeHtml(p.category)}
+            </div>
+            <div class="row-wrap">
+              <button type="button" class="btn btn-sm" data-ignore-notif="${n.id}">Ignorar</button>
+              <button type="button" class="btn btn-primary btn-sm" data-import-notif="${n.id}" ${p.amount > 0 ? '' : 'disabled'}>Importar</button>
+            </div>
+          </div>
+        </div>
+      `;
+    }).join('');
+
+    listEl.querySelectorAll('[data-import-notif]').forEach((btn) => {
+      btn.addEventListener('click', async () => {
+        const n = pendingNotifications.find((x) => String(x.id) === btn.dataset.importNotif);
+        if (n) await importSingleNotification(n, true);
+      });
+    });
+
+    listEl.querySelectorAll('[data-ignore-notif]').forEach((btn) => {
+      btn.addEventListener('click', async () => {
+        const id = btn.dataset.ignoreNotif;
+        await markNotificationStatus(id, 'ignored');
+        pendingNotifications = pendingNotifications.filter((x) => String(x.id) !== id);
+        updateHeaderBrand();
+        renderNotifInbox();
+        toast('Notificação ignorada.');
+      });
+    });
+  }
+
+  async function importSingleNotification(n, refreshUI = true) {
+    const p = parseBankNotification(n.title, n.body, n.app_source);
+    if (!(p.amount > 0)) return false;
+    const cardMatch = findCardByHint(p.cardHint || p.appDetected);
+    const dt = n.created_at ? n.created_at.slice(0, 10) : getTodayISO();
+
+    state.transactions.push({
+      id: uid('tx'),
+      groupId: null,
+      externalId: `notif_${n.id}`,
+      type: p.type,
+      description: p.description,
+      amount: p.amount,
+      date: dt,
+      category: p.category,
+      member: 'a',
+      nature: 'variavel',
+      method: p.method,
+      cardId: p.method === 'cartao' && cardMatch ? cardMatch.id : null,
+      installmentIndex: 1,
+      installmentTotal: p.installmentTotal || 1,
+      paid: p.method !== 'cartao',
+      shared: true
+    });
+
+    await markNotificationStatus(n.id, 'imported');
+    pendingNotifications = pendingNotifications.filter((x) => String(x.id) !== String(n.id));
+    if (refreshUI) {
+      saveState();
+      render();
+      renderNotifInbox();
+      toast(`Importado: ${p.description} (${formatBRL(p.amount)})`);
+    }
+    return true;
+  }
+
+  async function importAllNotifications() {
+    let count = 0;
+    const copy = [...pendingNotifications];
+    for (const n of copy) {
+      const ok = await importSingleNotification(n, false);
+      if (ok) count++;
+    }
+    saveState();
+    render();
+    renderNotifInbox();
+    toast(count > 0 ? `${count} compra(s) importada(s) do celular!` : 'Nenhuma notificação com valor válido.');
+  }
+
+  function openMacroGuideModal() {
+    const configured = isSyncConfigured();
+    document.getElementById('macroNotConfigured').classList.toggle('hidden', configured);
+
+    const url = configured
+      ? `${syncConfig.url.replace(/\/$/, '')}/rest/v1/incoming_notifications`
+      : 'https://SEU-PROJETO.supabase.co/rest/v1/incoming_notifications';
+    const key = configured ? syncConfig.key : 'SUA_ANON_PUBLIC_KEY';
+    const code = configured ? syncConfig.code : 'codigo-da-sua-familia-2026';
+
+    document.getElementById('macroUrlCode').textContent = url;
+    document.getElementById('macroHeadersCode').textContent =
+      `Content-Type: application/json\napikey: ${key}\nAuthorization: Bearer ${key}\nPrefer: return=minimal`;
+    document.getElementById('macroBodyCode').textContent =
+      `{\n  "household_code": "${code}",\n  "app_source": "{not_app_name}",\n  "title": "{not_title}",\n  "body": "{not_text}"\n}`;
+    document.getElementById('macroTestOutput').textContent = '';
+
+    openModal('macroModal');
   }
 
   /* ---------------- Boot ---------------- */
@@ -2189,6 +3100,7 @@
     if (isSyncConfigured()) {
       updateSyncBadge('Conectado à nuvem', true);
       pullFromSupabase(true);
+      fetchPendingNotifications(true);
     } else {
       updateSyncBadge('Salvo neste dispositivo', false);
     }
